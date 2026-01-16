@@ -103,7 +103,7 @@ def count_glossary_matches(text, glossary):
                 match_count += len(pattern.findall(text))
     return match_count
 
-st.set_page_config(page_title="Lean Batch Scrubber", layout="wide")
+st.set_page_config(page_title="Lean Batch Scrubber", layout="wide", page_icon="🛡️")
 st.markdown(
     """
     <style>
