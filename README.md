@@ -7,7 +7,7 @@ Batch PII removal tool for document sanitization before LLM ingestion.
 ```bash
 git clone https://github.com/joshualollman/lean-batch-scrubber.git
 cd lean-batch-scrubber
-pip install -r requirements.txt
+pip install -r requirements.txt  # Use pip3 on macOS/Linux if pip doesn't work
 streamlit run scrubber.py
 ```
 
@@ -73,7 +73,7 @@ to download a partial ZIP without writing to disk.
 ## How PII Scrubbing Works
 
 ### Header Redaction Strategy
-The tool redacts the **first 7 non-empty lines** of each document. This covers typical resume and document headers that contain:
+The tool checks the **first 7 lines** of each document and redacts any that contain text (blank lines are preserved). This covers typical resume and document headers that contain:
 - Names
 - Physical addresses
 - Email addresses (also caught by pattern matching)
