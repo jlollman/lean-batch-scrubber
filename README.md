@@ -11,6 +11,20 @@ pip install -r requirements.txt
 streamlit run scrubber.py
 ```
 
+## Prerequisites
+
+This is a technical demonstration project. To run it, you'll need:
+
+- **Python 3.8 or higher** installed on your system
+- **Basic terminal/command line comfort** (running commands, navigating directories)
+- **Git** (to clone the repository) or download the ZIP from GitHub
+
+If you're not comfortable with Python installation and terminal commands, this tool is best viewed as a code showcase rather than end-user software. The README and code demonstrate the architecture and approach.
+
+**New to Python?** Start here: [python.org/downloads](https://www.python.org/downloads/)
+
+**Not technical but interested?** Feel free to explore the code and reach out if you have questions about the approach.
+
 ## Overview
 Lean Batch Scrubber is a Streamlit app that removes common PII patterns and
 project-specific terms from documents before they are used for LLM ingestion.
@@ -21,7 +35,7 @@ Key features:
 - Batch uploads with per-file size limits and total batch safeguards.
 - Streaming ZIP creation so partial results are still available after cancel.
 - Cancel button with immediate feedback.
-- Processing log export (CSV) with per-file status and timing.
+- Mapping CSV export with IDs linked to original filenames.
 - Template save and load for glossary reuse.
 
 Typical use cases:
@@ -56,6 +70,40 @@ The ZIP is built in memory and updated after each successful file. This keeps
 partial results available even if the user cancels. It also makes it possible
 to download a partial ZIP without writing to disk.
 
+## How PII Scrubbing Works
+
+### Header Redaction Strategy
+The tool redacts the **first 7 non-empty lines** of each document. This covers typical resume and document headers that contain:
+- Names
+- Physical addresses
+- Email addresses (also caught by pattern matching)
+- Phone numbers (also caught by pattern matching)
+- LinkedIn URLs or other personal identifiers
+
+**Why 7 lines?** Testing showed that most resume headers fit within this range. Documents with longer headers may leak PII beyond this point.
+
+**What if my documents have longer headers?** You have two options:
+1. Increase the `header_limit` value in `scrub_pii_lean()` function (line 39)
+2. Add specific patterns to your custom glossary
+
+### Pattern-Based Redaction
+Beyond header redaction, the tool uses regex patterns to find and replace:
+- Email addresses: replaced with `[EMAIL]`
+- Phone numbers: US format `(XXX) XXX-XXXX` and variants, replaced with `[PHONE]`
+
+### Custom Glossary
+Any terms you add to the glossary are redacted throughout the entire document (case-insensitive). Examples:
+- Company names: "Acme Corp"
+- Project codenames: "Project Apollo"
+- Client identifiers: "Client-2024-A"
+
+**Important:** This is pattern-based redaction. It will NOT catch:
+- SSNs, passport numbers, or other ID formats
+- Addresses in the document body (only first 7 lines)
+- Names appearing outside the header
+- Non-standard phone number formats
+- PII embedded in tables or images
+
 ## Key Technical Decisions
 
 1. One file per rerun
@@ -66,12 +114,16 @@ to download a partial ZIP without writing to disk.
    - Keeps logic visible and testable in a single script
 3. Batch signature for reset detection
    - If the upload list changes, processing state resets cleanly
-4. Template design
+4. Sequential ID-based output naming
+   - Prevents PII leakage through filenames
+   - Maintains traceability via a separate mapping CSV
+5. Template design
    - Templates are JSON files downloaded locally
    - Manual copy/paste avoids Streamlit widget write limitations
 
 ## Limitations and Scale Boundaries
 
+- **Pattern-based scrubbing:** This tool uses regex and header redaction, not ML-based entity recognition.
 - Recommended batch size: under 200 files.
 - Per-file limit: 50 MB (configured in `.streamlit/config.toml`).
 - Total batch warning: 500 MB.
@@ -121,13 +173,34 @@ Example template JSON:
 }
 ```
 
-Processing log (CSV):
-Each processed file writes a row with timestamps, sizes, status, and duration.
-This makes it easy to audit failures or verify throughput in a spreadsheet.
+## Working with Sanitized Files
 
-Example row:
-```
-2026-01-16 14:31:02,Resume_Jane_Doe.pdf,524288,0.50,SUCCESS,,0.34
+### File naming
+Sanitized files use sequential IDs (`CLEAN_001.txt`, `CLEAN_002.txt`) to prevent
+PII leakage through filenames.
+
+### Mapping file
+The mapping CSV links each ID to the original filename. This file contains PII
+and must be stored separately from your sanitized files.
+
+Example workflow:
+1. Upload 50 resumes -> download `sanitized_batch.zip` + `mapping_20260116.csv`.
+2. Store the mapping CSV in a secure location (do not include with sanitized files).
+3. Upload sanitized files to the LLM for analysis.
+4. The LLM identifies candidates (e.g., `CLEAN_007`, `CLEAN_023`).
+5. Check `mapping_20260116.csv`: `007 = Jane_Doe`, `023 = John_Smith`.
+6. Pull original resumes from your source folder.
+
+Security note:
+Never include the mapping file when sharing sanitized content with LLMs,
+external reviewers, or cloud systems. It is for internal reference only.
+
+Example mapping CSV:
+```csv
+ID,Original Filename,Timestamp,Status,Size (MB)
+001,Resume_Jane_Doe.pdf,2026-01-16 19:45:23,SUCCESS,0.52
+002,Resume_John_Smith.docx,2026-01-16 19:45:24,SUCCESS,0.41
+003,Resume_Alice_Wong.pdf,2026-01-16 19:45:25,FAILED,0.00
 ```
 
 ## Code Organization
@@ -138,7 +211,7 @@ High-level flow in `scrubber.py`:
 - UI setup: uploader styling, sidebar settings, captions.
 - Template management: download JSON or preview a loaded template.
 - Batch processor: one file per rerun, progress and ETA, cancel handling.
-- Outputs: ZIP download + CSV log export.
+- Outputs: ZIP download + mapping CSV export.
 
 Key session state variables:
 ```

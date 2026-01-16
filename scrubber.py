@@ -93,6 +93,16 @@ def format_batch_size_mb(total_mb):
         return f"{total_mb / 1024:.2f} GB"
     return f"{total_mb:.2f} MB"
 
+def count_glossary_matches(text, glossary):
+    match_count = 0
+    if glossary:
+        for word in glossary:
+            cleaned = word.strip()
+            if len(cleaned) > 2:
+                pattern = re.compile(re.escape(cleaned), re.IGNORECASE)
+                match_count += len(pattern.findall(text))
+    return match_count
+
 st.set_page_config(page_title="Lean Batch Scrubber", layout="wide")
 st.markdown(
     """
@@ -111,9 +121,43 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.title("🛡️ Lean Batch Scrubber")
+with st.expander("⚠️ Important: What This Tool Is (and Isn't)", expanded=True):
+    st.markdown(
+        """
+        **This is a personal project built to demonstrate what I'm learning about AI-assisted development.**
+
+        **What it does:**
+        - Removes emails, phone numbers, and first 7 lines from documents (typically headers)
+        - Redacts custom terms you define in the glossary
+        - Uses sequential IDs to prevent PII leakage through filenames
+
+        **What it does NOT do:**
+        - Catch all PII (addresses in body text, SSNs, non-standard phone formats, names outside headers)
+        - Guarantee comprehensive anonymization
+        - Replace professional data anonymization tools
+
+        **Example output:**
+        ```
+        Before: Jane Doe | jane.doe@email.com | Senior Engineer at Project Apollo
+        After: [IDENTITY_REDACTED] | [EMAIL] | Senior Engineer at [INTERNAL_REDACTED]
+        ```
+
+        **Built as a learning project.** I haven't stress-tested this in a real business environment.
+        It's designed for preprocessing documents before LLM review, not as a complete anonymization solution.
+
+        **Recommendation:** Start with 5-10 files, review the output, verify it meets your needs,
+        then scale up. This tool works best for focused use cases where you understand what PII patterns
+        you're targeting.
+        """
+    )
 
 st.sidebar.title("Settings")
-custom_glossary = st.sidebar.text_area("Custom Redactions (Project Names):", "Project Apollo")
+custom_glossary = st.sidebar.text_area(
+    "Custom Redactions (Project Names):",
+    value="",
+    placeholder="Project Apollo\nClient Codename\nInternal Term\n(one per line)",
+    help="Add company names, project codenames, or terms to redact. One per line.",
+)
 glossary_list = custom_glossary.split('\n')
 
 st.sidebar.subheader("Template Management")
@@ -251,6 +295,7 @@ if uploaded_files:
         st.session_state.zip_bytes = b""
         st.session_state.start_time = None
         st.session_state.processing_active = False
+        st.session_state.glossary_match_count = 0
 
     if len(uploaded_files) > 100 and not st.session_state.approved_large_batch:
         st.warning(
@@ -316,6 +361,8 @@ if uploaded_files:
         file_start = time.time()
         size_bytes = current_file.size
         size_mb = size_bytes / (1024 * 1024)
+        file_number = str(st.session_state.current_index + 1).zfill(3)
+        sanitized_filename = f"CLEAN_{file_number}.txt"
         error_reason = None
         success = False
 
@@ -329,13 +376,17 @@ if uploaded_files:
             if not success:
                 error_reason = error_type
             else:
+                st.session_state.glossary_match_count += count_glossary_matches(
+                    raw_text,
+                    glossary_list,
+                )
                 clean_text = context_header + scrub_pii_lean(raw_text, glossary_list)
                 # ZIP built incrementally in memory; stored in session state across reruns.
                 zip_buffer = io.BytesIO(st.session_state.zip_bytes)
                 zip_buffer.seek(0)
                 zip_mode = "a" if st.session_state.zip_bytes else "w"
                 with zipfile.ZipFile(zip_buffer, zip_mode) as zf:
-                    zf.writestr(f"CLEAN_{current_file.name}.txt", clean_text)
+                    zf.writestr(sanitized_filename, clean_text)
                 st.session_state.zip_bytes = zip_buffer.getvalue()
                 st.session_state.success_count += 1
 
@@ -347,8 +398,9 @@ if uploaded_files:
         file_duration = time.time() - file_start
         st.session_state.log_entries.append(
             {
+                "ID": file_number,
+                "Original Filename": current_file.name,
                 "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "Filename": current_file.name,
                 "Size (bytes)": size_bytes,
                 "Size (MB)": f"{size_mb:.2f}",
                 "Status": "SUCCESS" if success else "FAILED",
@@ -398,7 +450,10 @@ if uploaded_files:
             f"Processing cancelled after {processed_count} of {total_files} files completed."
         )
     elif st.session_state.completed:
-        st.success(f"Finished processing {st.session_state.success_count} files.")
+        st.success(
+            f"Finished processing {st.session_state.success_count} files. "
+            f"Your glossary matched {st.session_state.glossary_match_count} instances."
+        )
 
     cols = st.columns(3)
     cols[0].metric("Total", total_files)
@@ -423,8 +478,9 @@ if uploaded_files:
     if st.session_state.log_entries or st.session_state.cancelled:
         log_buffer = io.StringIO()
         log_headers = [
+            "ID",
+            "Original Filename",
             "Timestamp",
-            "Filename",
             "Size (bytes)",
             "Size (MB)",
             "Status",
@@ -437,8 +493,9 @@ if uploaded_files:
         if st.session_state.cancelled:
             writer.writerow(
                 {
+                    "ID": "",
+                    "Original Filename": "",
                     "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "Filename": "BATCH_STATUS",
                     "Size (bytes)": "",
                     "Size (MB)": "",
                     "Status": "CANCELLED",
@@ -449,14 +506,20 @@ if uploaded_files:
                 }
             )
 
-        log_filename = (
-            "processing_log_"
-            f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        log_filename = f"mapping_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        st.warning(
+            "⚠️ The mapping file contains original filenames (PII). "
+            "Store it separately from sanitized files. Do not share it with LLMs or "
+            "external systems."
         )
         st.download_button(
-            label="Download Processing Log (CSV)",
+            label="📋 Download Mapping File (CSV)",
             data=log_buffer.getvalue(),
             file_name=log_filename,
             mime="text/csv",
             use_container_width=True,
+            help=(
+                "Maps sanitized IDs to original filenames. Contains PII - store "
+                "separately."
+            ),
         )
